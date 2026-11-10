@@ -5,6 +5,7 @@
 // to disk over the same WebSocket save the other editors use.
 const { registerPlugin } = require('./plugins');
 const { createLogger } = require('./debug');
+const { storedZip } = require('./stored-zip');
 
 const log = createLogger('Fritzing');
 const FRITZING_RE = /\.(fzz|fz)$/i;
@@ -17,50 +18,6 @@ function bytesToBase64(bytes) {
 
 // An empty sketch: a .fzz is a zip holding the .fz (plain XML)
 const EMPTY_FZ = '<?xml version="1.0" encoding="UTF-8"?>\n<module fritzingVersion="1.0.0">\n <views/>\n <instances/>\n</module>\n';
-
-function crc32(bytes) {
-    let crc = ~0;
-    for (const b of bytes) {
-        crc ^= b;
-        for (let k = 0; k < 8; k++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
-    }
-    return ~crc >>> 0;
-}
-
-// Zip with one uncompressed entry
-function storedZip(name, data) {
-    const nameBytes = new TextEncoder().encode(name);
-    const crc = crc32(data);
-    const local = new DataView(new ArrayBuffer(30));
-    local.setUint32(0, 0x04034b50, true);
-    local.setUint16(4, 20, true);
-    local.setUint16(12, 0x21, true); // 1980-01-01
-    local.setUint32(14, crc, true);
-    local.setUint32(18, data.length, true);
-    local.setUint32(22, data.length, true);
-    local.setUint16(26, nameBytes.length, true);
-    const central = new DataView(new ArrayBuffer(46));
-    central.setUint32(0, 0x02014b50, true);
-    central.setUint16(4, 20, true);
-    central.setUint16(6, 20, true);
-    central.setUint16(14, 0x21, true);
-    central.setUint32(16, crc, true);
-    central.setUint32(20, data.length, true);
-    central.setUint32(24, data.length, true);
-    central.setUint16(28, nameBytes.length, true);
-    const centralOffset = 30 + nameBytes.length + data.length;
-    const end = new DataView(new ArrayBuffer(22));
-    end.setUint32(0, 0x06054b50, true);
-    end.setUint16(8, 1, true);
-    end.setUint16(10, 1, true);
-    end.setUint32(12, 46 + nameBytes.length, true);
-    end.setUint32(16, centralOffset, true);
-    const parts = [local, nameBytes, data, central, nameBytes, end].map(p => new Uint8Array(p.buffer || p));
-    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-    let at = 0;
-    for (const p of parts) { out.set(p, at); at += p.length; }
-    return out;
-}
 
 class FritzingComponent {
     constructor(container, state) {
@@ -155,7 +112,7 @@ registerPlugin({
     newFileTypes: [{
         label: 'Fritzing sketch',
         ext: 'fzz',
-        content: stem => storedZip(stem + '.fz', new TextEncoder().encode(EMPTY_FZ)),
+        content: stem => storedZip([[stem + '.fz', EMPTY_FZ]]),
     }],
     contextMenuItems: [{
         label: 'Open in Fritzing',

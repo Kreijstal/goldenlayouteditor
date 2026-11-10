@@ -10,9 +10,30 @@ const { registerPlugin } = require('./plugins');
 const { createLogger } = require('./debug');
 const { ensureArchiveAccess } = require('./archive-fallback');
 const { insideArchive } = require('./browse-mode');
+const { storedZip } = require('./stored-zip');
 
 const log = createLogger('Office');
 const EDITABLE_RE = /\.(docx|docm|dotx|dotm|pptx|pptm|ppsx|potx)$/i;
+
+// An empty Word document: the four parts a .docx needs, one empty paragraph
+const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument';
+const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+function emptyDocx() {
+    return storedZip([
+        ['[Content_Types].xml', XML + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            + '<Default Extension="xml" ContentType="application/xml"/>'
+            + '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            + '</Types>'],
+        ['_rels/.rels', XML + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            + `<Relationship Id="rId1" Type="${REL}" Target="word/document.xml"/></Relationships>`],
+        ['word/_rels/document.xml.rels', XML + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>'],
+        ['word/document.xml', XML + `<w:document xmlns:w="${W}"><w:body><w:p/>`
+            + '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>'
+            + '</w:body></w:document>'],
+    ]);
+}
 
 class OfficeComponent {
     constructor(container, state) {
@@ -187,6 +208,7 @@ registerPlugin({
     components: {
         officeEditor: OfficeComponent,
     },
+    newFileTypes: [{ label: 'Word document', ext: 'docx', content: () => emptyDocx() }],
     contextMenuItems: [{
         label: 'Edit in Euro-Office',
         canHandle: (fileName) => EDITABLE_RE.test(fileName || ''),
