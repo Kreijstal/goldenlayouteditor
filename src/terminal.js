@@ -57,6 +57,9 @@ function makeTerminal(el, container, onResize) {
             cursor: '#aeafad',
         },
         allowProposedApi: true,
+        // CSI 14 t / 16 t: what runs in the terminal (screen, image tools)
+        // can ask the size in pixels, to lay out sixel images
+        windowOptions: { getWinSizePixels: true, getCellSizePixels: true },
     });
 
     const fitAddon = new FitAddon();
