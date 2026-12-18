@@ -1,15 +1,18 @@
 // --- Terminal Plugin ---
 const { registerPlugin } = require('./plugins');
 const { createLogger } = require('./debug');
+const { attachKittyClipboard } = require('./terminal-clipboard');
 const log = createLogger('Terminal');
 
 const XTERM_VERSION = '5.5.0';
 const FIT_VERSION = '0.10.0';
 const IMAGE_VERSION = '0.8.0';
+const CLIPBOARD_VERSION = '0.1.0';
 
 let Terminal = null;
 let FitAddon = null;
 let ImageAddon = null;
+let ClipboardAddon = null;
 let _initPromise = null;
 
 async function ensureXtermLoaded() {
@@ -24,15 +27,17 @@ async function ensureXtermLoaded() {
         link.href = `https://esm.sh/@xterm/xterm@${XTERM_VERSION}/css/xterm.css`;
         document.head.appendChild(link);
 
-        const [xtermMod, fitMod, imageMod] = await Promise.all([
+        const [xtermMod, fitMod, imageMod, clipboardMod] = await Promise.all([
             import(`https://esm.sh/@xterm/xterm@${XTERM_VERSION}`),
             import(`https://esm.sh/@xterm/addon-fit@${FIT_VERSION}`),
             import(`https://esm.sh/@xterm/addon-image@${IMAGE_VERSION}`).catch(() => null),
+            import(`https://esm.sh/@xterm/addon-clipboard@${CLIPBOARD_VERSION}`).catch(() => null),
         ]);
 
         Terminal = xtermMod.Terminal;
         FitAddon = fitMod.FitAddon;
         if (imageMod) ImageAddon = imageMod.ImageAddon;
+        if (clipboardMod) ClipboardAddon = clipboardMod.ClipboardAddon;
 
         log.log('xterm.js loaded:', XTERM_VERSION);
     })();
@@ -65,13 +70,39 @@ function makeTerminal(el, container, onResize) {
         }
     }
 
+    // OSC 52: what runs in the terminal (vim, tmux, ssh sessions) can copy to the
+    // clipboard, but not read it: a query is answered with nothing
+    if (ClipboardAddon) {
+        try {
+            terminal.loadAddon(new ClipboardAddon(undefined, {
+                readText: () => '',
+                writeText: (selection, text) => navigator.clipboard.writeText(text).catch(e => log.warn('OSC 52 copy failed:', e)),
+            }));
+        } catch (e) {
+            log.warn('Clipboard addon failed:', e);
+        }
+    }
+
     terminal.open(el);
+    const detachClipboard = attachKittyClipboard(terminal, el);
+    container.on('destroy', detachClipboard);
 
     // Let the terminal handle Ctrl+key combos instead of the browser
     terminal.attachCustomKeyEventHandler((e) => {
         if (e.ctrlKey && e.type === 'keydown') {
             // Allow browser Ctrl+Shift+I (dev tools) and Ctrl+Shift+J (console)
             if (e.shiftKey && (e.key === 'I' || e.key === 'J')) return false;
+            // Copy: Ctrl+Shift+C, or Ctrl+C while text is selected (without a
+            // selection Ctrl+C interrupts, as always)
+            if (e.key.toLowerCase() === 'c' && !e.altKey && (e.shiftKey || terminal.hasSelection())) {
+                const text = terminal.getSelection();
+                if (text) navigator.clipboard.writeText(text).catch(err => log.warn('Copy failed:', err));
+                if (!e.shiftKey) terminal.clearSelection();
+                e.preventDefault();
+                return false;
+            }
+            // Paste: Ctrl+Shift+V, left to the browser's paste event
+            if (e.shiftKey && e.key.toLowerCase() === 'v') return false;
             // Everything else (Ctrl+R, Ctrl+C, Ctrl+D, etc.) goes to terminal
             return true;
         }
@@ -79,11 +110,18 @@ function makeTerminal(el, container, onResize) {
     });
 
     const fit = () => { try { fitAddon.fit(); } catch (e) { /* not laid out */ } };
+    // Every size change (the first fit, panel or window resizes, the web font
+    // arriving and changing the cell size) reaches the shell
+    if (onResize) terminal.onResize(onResize);
+    fit();
     setTimeout(fit, 50);
-    container.on('resize', () => {
-        fit();
-        if (onResize) onResize();
-    });
+    if (document.fonts) document.fonts.ready.then(fit);
+    container.on('resize', fit);
+    if (typeof ResizeObserver !== 'undefined') {
+        const sizes = new ResizeObserver(fit);
+        sizes.observe(el);
+        container.on('destroy', () => sizes.disconnect());
+    }
     return { terminal, fit };
 }
 
@@ -140,6 +178,8 @@ class TerminalComponent {
             }
 
             log.log('PTY connected:', this.sessionId);
+            // The panel may have been resized while the shell was starting
+            this._sendResize();
 
             this.terminal.onData((data) => {
                 if (this.wsClient.isConnected()) {

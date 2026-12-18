@@ -639,6 +639,9 @@ async function attachShell(term, onProgress, opts = {}) {
         }
     })();
 
+    // Reverse wraparound: the Backspace that erases a character goes back over a
+    // wrapped line's start too, onto the end of the row above
+    term.write('\x1b[?45h');
     const history = [];
     let line = '', back = 0;
     const setLine = s => { term.write('\b \b'.repeat([...line].length)); line = s; term.write(s); };
